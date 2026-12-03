@@ -16,6 +16,7 @@ permalink: /blog/:title/
 # Exclude files from Jekyll processing
 exclude:
   - node_modules
+  - assets/downloads/jwt-jwks/node_modules
   - package.json
   - package-lock.json
   - tailwind.config.js

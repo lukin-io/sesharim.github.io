@@ -1,0 +1,10 @@
+{
+  "name": "jwt-jwks-workload-example",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "One runnable JWT/JWKS workload example for lukin.io",
+  "engines": { "node": ">=24" },
+  "scripts": { "test": "node --test test.mjs" },
+  "dependencies": { "jose": "6.2.19" }
+}
