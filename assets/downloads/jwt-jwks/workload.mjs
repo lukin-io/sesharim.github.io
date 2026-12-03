@@ -93,7 +93,7 @@ export function createWorkloadVerifier(resolveKey, { clock = () => new Date() } 
     }
     if (payload.actor_type !== 'service' || payload.service_identity !== SERVICE
         || payload.scope !== requiredScope
-        || ['middleware_user_id', 'on_behalf_of', 'tenant_id'].some((key) => Object.hasOwn(payload, key))) {
+        || ['user_id', 'on_behalf_of', 'tenant_id'].some((key) => Object.hasOwn(payload, key))) {
       throw new AuthorizationError();
     }
     return payload;

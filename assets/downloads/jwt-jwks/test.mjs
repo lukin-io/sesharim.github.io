@@ -141,7 +141,7 @@ test('numeric dates must be numbers', async () => {
 test('other workloads and delegated or tenant-bound context cannot use this policy', async () => {
   const denied = [
     { actor_type: 'user' }, { service_identity: 'another-service' },
-    { middleware_user_id: 42 }, { on_behalf_of: { sub: 'visitor-42' } },
+    { user_id: 42 }, { on_behalf_of: { sub: 'visitor-42' } },
     { tenant_id: 'tenant-1' }, { tenant_id: null },
   ];
   for (const claims of denied) {

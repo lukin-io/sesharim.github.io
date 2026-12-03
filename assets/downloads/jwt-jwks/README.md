@@ -38,7 +38,7 @@ This example accepts exactly one operation scope per token.
 The JWT must use RS256 and `typ: JWT`, include a nonempty string `kid`, and
 pass issuer, audience, subject, required-claim and time validation. Workload
 policy additionally requires `actor_type: service` and the expected service
-identity, without user delegation, a Middleware user ID or tenant context.
+identity, without user delegation, a user ID or tenant context.
 An otherwise valid user token does not become a workload token.
 
 Tokens are issued for **300 seconds**. The sample also rejects an encoded

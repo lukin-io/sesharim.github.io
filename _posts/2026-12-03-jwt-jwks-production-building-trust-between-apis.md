@@ -126,7 +126,7 @@ if (payload.exp <= payload.iat || payload.exp - payload.iat > TOKEN_SECONDS
 // This route accepts one service-only workload, not delegated user context.
 if (payload.actor_type !== 'service' || payload.service_identity !== SERVICE
     || payload.scope !== requiredScope
-    || ['middleware_user_id', 'on_behalf_of', 'tenant_id']
+    || ['user_id', 'on_behalf_of', 'tenant_id']
       .some((key) => Object.hasOwn(payload, key))) {
   throw new AuthorizationError();
 }
