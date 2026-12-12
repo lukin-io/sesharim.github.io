@@ -26,7 +26,7 @@ The approach works with an existing codebase and the test tools you already use.
 
 ## Agree on what success means
 
-Consider a request to reduce memory usage in a homepage-cache publisher. “Use less memory” leaves too much open. An implementation could reduce memory by validating less data, expiring old content sooner or making readers assemble responses on demand. Each might satisfy the sentence while breaking the product.
+Consider a request to reduce memory usage in a background cache publisher. “Use less memory” leaves too much open. An implementation could reduce memory by validating less data, expiring old content sooner or making readers assemble responses on demand. Each might satisfy the sentence while breaking the product.
 
 The first useful specification says what matters to users and what must remain true. For an internal optimization, I would express the agreement like this:
 
@@ -91,7 +91,7 @@ A folder full of Markdown becomes helpful when people know which question each f
 
 **PRD documents**, or product requirements documents, describe purpose, scope, user outcomes, acceptance and rollout. In my project layout, accepted requirements are the incoming authority, while Flow and PRD are derived records updated after implementation passes verification and audit. Many teams use a PRD earlier in planning; this is my repository convention, not a universal definition of PRD.
 
-I keep these records owned by the feature. For example, a requirement under `doc/requirements/profile/PHOTO.md` has corresponding Flow and PRD paths. A later ticket updates those records instead of creating a competing description. Requirement documents own feature versions; derived documents reference them.
+I keep these records owned by the feature. For example, a task-execution requirement at `doc/requirements/tasks/EXECUTION.md` would have corresponding records at `doc/flow/tasks/EXECUTION.md` and `doc/prd/tasks/EXECUTION.md`. These are illustrative paths. A later ticket updates those records instead of creating a competing description. Requirement documents own feature versions; derived documents reference them.
 
 The practical benefit is easier handoff. The product conversation, integration contract and implementation evidence remain connected without asking one document to serve every reader.
 
@@ -132,7 +132,7 @@ For another stack, use its equivalent build, test and audit commands. The import
 
 A background publisher in one of my projects already read its source in batches. That made the beginning of the job look memory-efficient. Later stages reconstructed complete decoded generations and built a whole-generation JSON string for a checksum while other large structures were still alive.
 
-The change calculated the same checksum incrementally and validated one decoded category at a time. Complete validation, cache compatibility, publication state and rollback still had to work. The optimization was internal; it did not introduce a new API contract.
+The change calculated the same checksum incrementally and validated one decoded group at a time. Complete validation, cache compatibility, publication state and rollback still had to work. The optimization was internal; it did not introduce a new API contract.
 
 We compared the baseline and changed implementation in **five alternating pairs of fresh local Ruby processes**, each using isolated Redis. The synthetic fixture contained about 54.5 MB of raw JSON. Each process exercised ten operations spanning publication, validation, renewal, retirement and rollback.
 
@@ -224,7 +224,60 @@ I also spend less of the conversation restating recurring expectations. The task
 
 There are costs. Specifications can be wrong. Guides become stale. Tests miss cases. Too many approval gates slow small changes. A very large instruction file can obscure the few rules that matter to a task. Keep the entry point short, load relevant guidance and make verification proportionate to risk.
 
-I would not claim a universal percentage improvement in delivery speed from this process. To assess it in a team, track repeated review corrections, escaped contract regressions, recurring incidents, rework and time spent clarifying acceptance. Compare similar work over time. Code-generation volume alone tells little about whether delivery became more dependable.
+I would not claim a universal percentage improvement in delivery speed from this process. Code-generation volume alone tells little about whether delivery became more dependable. Three practical steps make the approach easier to adopt and evaluate.
+
+### Share a small starter that someone can actually use
+
+If you share your workflow with another team, give them one complete example they can work through. A compact starter can make the relationship between the documents and the checks concrete:
+
+| Artifact | What the reader learns |
+| --- | --- |
+| Short `AGENTS.md` | Responsibilities, edit boundaries, plan review and verification |
+| One accepted requirement | Intended behavior, preserved behavior and acceptance criteria |
+| One curated guide entry | A known mistake, the preferred approach, exceptions and evidence |
+| One implementation and regression test | How the requirement becomes executable evidence |
+| Brief Flow and PRD records | How the verified behavior and product outcome are handed over |
+| One verification command | How to check the example locally |
+
+A generic scheduled task makes a useful example. Suppose an old queued attempt arrives after the task has completed. The agreement is that completed work must remain complete, its side effect must not run again, and unfinished work must remain recoverable. Those conditions give the reader concrete state and failure cases to investigate.
+
+Walk through the failing regression, a reviewed plan, the smallest fix and the passing check. Then show the guide entry that the next task should consult. This is a suggested structure for a companion example; it does not require readers to adopt an entire documentation hierarchy before trying the approach.
+
+Keep shared examples independent of the original application. Use generic entities and illustrative paths, synthetic inputs and public technology names. Review prose, examples, downloadable files and rendered output before publication.
+
+### Measure the workflow as well as the code
+
+The memory results earlier measure an implementation change. To evaluate the development process, collect a few signals from comparable tasks:
+
+| Signal | What to record |
+| --- | --- |
+| Avoidable rework | Substantial implementation changes caused by missed accepted requirements or established guidance |
+| Repeated review findings | A previously documented failure pattern recurring in a later change |
+| Escaped regressions | Defects discovered after acceptance, their user impact and the observation period |
+| Verification overhead | Check duration, flaky reruns and manual investigation time |
+
+Start with a short note in the existing task or pull request. Compare similar work and record material differences in complexity. Small samples and changing workloads can suggest where to investigate; they cannot establish a universal productivity percentage.
+
+Distinguish avoidable rework from useful review. Discovering a real ambiguity during planning is a success of the process. Counting every clarification as a failure would encourage people to hide uncertainty. Likewise, faster verification is useful only if it retains the coverage the change needs.
+
+Use the observations to decide which rules help, which need clearer examples and which add cost without meaningful protection.
+
+### Make selected guide rules executable
+
+Recurring review findings can identify good candidates for automation. Choose rules with a clear failure condition and meaningful consequences, then check what the existing test suite and audit already enforce.
+
+| Guide lesson | Suitable evidence or check |
+| --- | --- |
+| An old queued attempt must preserve valid completion | A regression test for delayed delivery and the relevant race |
+| An internal change must preserve responses and access rules | Request and authorization tests |
+| Failed publication must leave the previous data usable | A failure-path integration test |
+| Implementation must not silently rewrite accepted requirements | A diff/audit check that respects the agreed requirement-handoff process |
+
+Extend existing checks where a demonstrated gap remains. Link each regression to the owning requirement or guide entry, give it an owner and make the failure message explain what agreement was broken.
+
+Contextual decisions still need human review. A search for code tokens cannot reliably decide whether an abstraction is justified or a cache is worthwhile. Timing gates also need controlled workloads and sensible tolerances; otherwise, they create noise that engineers learn to ignore.
+
+For an established project, I would measure the workflow first, use recurring findings to choose additional automated checks, then package the useful parts for other teams. That gives the starter example a basis in observed practice and keeps the process proportionate.
 
 ## Start with your next small change
 
