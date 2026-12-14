@@ -2,17 +2,17 @@
 layout: post
 title: "Spec-Driven Development with AI: How I Build Reliable Systems"
 date: 2026-12-12
-last_modified_at: 2026-12-13
+last_modified_at: 2026-12-14
 author: Max Lukin
 tags: [ai, software-engineering, spec-driven-development, reliability, verification, engineering-leadership]
 categories: [engineering, reliability, AI]
-description: "How I use AGENTS.md to turn accepted requirements into tested changes and production lessons into better reviews, with a runnable retry exercise."
+description: "How I use AGENTS.md, test-driven development and a second review to turn requirements into working software and missed bugs into better tests."
 published: true
 ---
 
-We threw away a memory optimization that worked.
+**TL;DR** I use `AGENTS.md` to help an AI coding agent turn an accepted requirement into a test. Once the fix passes, I ask the agent to find a way it could still fail. Here's how that works in practice, with a memory optimization we rejected, a bug our tests missed and a [retry exercise](#exercise) you can run yourself.
 
-It reduced the amount of data a background job held in memory during cleanup. It also doubled the number of items we read from a shared cache and made that step **35% slower** in a local test. A different change brought peak process memory down **29%** across a longer benchmark, with the same cache operations as before.
+The first change reduced the amount of data a background job held in memory during cleanup. It also doubled the number of items we read from a shared cache and made that step **35% slower** in a local test. A different change brought peak process memory down **29%** across a longer benchmark, with the same cache operations as before.
 
 Both changes answered the request to “use less memory.” Only one was worth taking forward.
 
@@ -20,7 +20,7 @@ When I work with an AI coding agent, the most valuable thing I can give it is th
 
 **I use `AGENTS.md` to scale the judgment I've developed as a principal engineer and VP of Engineering.** It puts the questions I keep asking in reviews into the repository, where another engineer or an agent can use them while a change is still cheap to reconsider.
 
-I work in two directions. An accepted requirement tells us what to build and how to check it. A bug we missed teaches us what to ask the next time. Spec-driven development connects the two when we keep the agreement useful after the first release.
+An accepted requirement tells us what people should be able to count on. We decide how to test that promise. When a bug slips through, we use what we learned to improve the next review. That's how I keep a specification useful after the first release.
 
 [From requirement to release](#delivery) · [The memory experiment](#memory) · [What a green suite missed](#retry) · [Try the exercise](#exercise) · [Start on your project](#start)
 
@@ -60,18 +60,20 @@ I ask the agent to point out which rule affects the plan. I learn more from “t
 
 [GitHub's Spec Kit](https://github.blog/ai-and-ml/generative-ai/spec-driven-development-with-ai-get-started-with-a-new-open-source-toolkit/) gives teams checkpoints for the specification, plan, tasks and implementation. An [AWS team building a drug-discovery assistant](https://aws.amazon.com/blogs/industries/from-spec-to-production-a-three-week-drug-discovery-agent-using-kiro/) describes reviewing those feature decisions while keeping project conventions in separate guidance. That's the distinction I find useful every day. I can change the goal of a task without having to explain our engineering standards all over again.
 
-### Turn a promise into a test
+### What the requirement decides and what I decide
 
-Take the promise that a failed refresh leaves the last complete result available. Here's one of the checks, simplified.
+If the requirement already says that a failed refresh must leave the last complete result available, the acceptance criterion is settled. My job is to choose a failure that would put that promise to the test.
 
 ~~~text
-Given A is the active copy
-When writing part of replacement B fails
-Then publication reports failure
-And A is still the active copy
+Given readers can see the complete copy A
+When the first part of B is written and the next write fails
+Then the refresh reports failure
+And a reader still gets the complete contents of A
 ~~~
 
-The last line earns its place. A test that only checks for an error can pass even if the job has already made a partial replacement visible. I want the reviewer to see the requirement, the operation that can break it and the assertion that would catch the break.
+The last line tells me what a reader gets **after** the failure. It leaves a gap. What if a reader saw half of B for a fraction of a second before the job restored A? To check that, I'd pause the writer after its first write and read through the same path a customer uses while the job is still running.
+
+I also decide what would make me reject the change **before** I see the numbers. For this job, I'd compare peak memory, the work we ask the cache to do and the time a reader waits. If the memory saving comes at the cost of consistently slower requests, I'd stop there. Those measurements help me choose an implementation. Any new promise to customers goes back to the person who owns the requirement.
 
 After implementation I check the change against the accepted requirements. In my Rails repositories, I then run `bin/verify` followed by `bin/contract_audit --all`. The first runs the project's checks, including tests. The second checks for specific forms of drift, such as unexpected requirement edits and interface documentation changes. Both can pass while a business scenario remains untested.
 
@@ -112,13 +114,13 @@ Some teams begin with a PRD. In my setup the accepted requirement comes first, a
 
 [Birgitta Böckeler](https://martinfowler.com/articles/exploring-gen-ai/sdd-3-tools.html) distinguishes *spec-first* work, where the specification guides the initial task, from *spec-anchored* work, where it also guides future maintenance. In *spec-as-source*, humans edit only the specification. My approach is closest to the second. [Simon Martinelli](https://martinelli.ch/the-three-levels-of-spec-driven-development-and-where-the-ai-unified-process-sits/) describes a similar practice of keeping use cases with the code and connecting them to tests.
 
-Before shipping, I want someone to be able to name the running version, check memory and request latency over several refreshes, and know when to roll back. A merged change tells me what we intended to release. Checking the running version tells me which change I'm actually measuring.
+Before shipping, I ask a practical question. **If we roll back halfway through a refresh, can the old code still read what the new code wrote?** Reverting a binary leaves the cache and queued jobs in place. I want to know which versions can run together, who will watch memory and request times over several refreshes, and how we'll recover if readers start seeing incomplete results.
 
 ## From a missed bug to a better review {#retry}
 
 Sometimes the first sign of a problem is a report from someone using the product. Sometimes it comes from a reviewer just before release. In both cases I start with impact. Can people finish what they came to do? Could we lose data, expose something private or perform an action twice? How often does it happen, and can people recover?
 
-The answers set the priority. An alert count alone tells me very little about that.
+One report from someone who can't finish a task can be enough to act immediately. If a retry has already recovered the work, I may decide to watch for recurrence. In that case I write down what would change my mind, such as retries starting to overlap while unrelated jobs wait.
 
 ### What a green test suite missed
 
@@ -133,17 +135,31 @@ We had tested whether an unfinished task could recover. The test delivered an ol
 3. The retry path treats it like a fresh request and clears the completion record.
 4. The next scan finds work to do and queues the job again.
 
-We reproduced one extra queued job locally. The test stopped before any external call, so we had no evidence that an external action had happened twice. The release recommendation had to wait until we could explain and fix the duplicate.
+### A failing test worth keeping
+
+This is where I use test-driven development (TDD) on an existing system. The first question is whether the new test would have stopped us from shipping the original bug.
+
+**Red.** We ran the missing case locally against the affected code. The test expected zero extra jobs. The scan queued one. That was enough to withdraw the recommendation to ship. The test stopped before any external call, so whether an external action had happened twice remained unknown.
 
 A tempting fix was to check completion immediately before recording a retry. Another worker could still finish between those two operations. The correction checked the completion record and recorded any necessary retry **in one atomic operation**. A valid completion survived an old delivery. A genuine new request could still initiate work.
 
-After the change, the same scan queued **zero extra jobs**. In a separate local check, two independent Redis clients raced completion against retry handling 25 times. All 25 runs preserved completion. We also tested unfinished work, expired completion records and fresh requests.
+**Green.** We ran the same scenario with the same expectation. The scan queued **zero extra jobs**. In a separate local check, two independent Redis clients raced completion against retry handling 25 times. All 25 runs preserved completion. We also tested unfinished work, expired completion records and fresh requests.
 
-The most useful review question was the one our tests had left out. I wanted the next engineer to encounter it before writing the recovery code.
+**Refactor.** Once the test passes, I can simplify the code if that makes the decision easier to follow. I keep the test and rerun it after each change. For a memory optimization where the old code already returns the right answer, I expect the behavior tests to pass on both versions. The benchmark tells me whether the change was worthwhile.
+
+### How I review my own fix
+
+After the checks pass, I give the agent a different job. I ask it to read the diff as a reviewer who is willing to hold up the release.
+
+> Assume every test passes. Find one realistic sequence of events where this change could still break the agreed behavior. Trace it through the code. What would the user observe? Show me the smallest test that would settle the question.
+
+Try that on the retry example. We could make the failing test pass by ignoring **every** request after completion. Now imagine someone deliberately starts a new task. The same guard would silently discard it. That's why I want the test for a genuine new request right next to the one for a delayed retry.
+
+I ask the agent to challenge my own suggestions, too. If I propose the wrong guard, a three-step counterexample is much more useful to me than a polished implementation of it.
 
 ### What goes into an incident record, and what goes into a guide?
 
-For a significant failure, I keep a dated record of the user impact, what we observed, what we could reproduce, the approaches we rejected and what changed. I keep the before-and-after checks in `snippets/` with the inputs, code revision, commands and limitations. A later investigation can then distinguish a local result from something we actually observed after deployment.
+I keep a dated record of the impact, why we gave the problem its priority, what we observed, what we could reproduce and which approaches we rejected. I save the before-and-after checks in `snippets/` with the inputs, code revision, commands and limitations. A later investigation can then distinguish a local result from something we actually observed after deployment.
 
 The incident record preserves the history. The guide gives the next person a decision they can apply. Here's how I'd condense the retry lesson for our jobs guide.
 
@@ -171,7 +187,7 @@ The first run deliberately fails one of four tests. The second passes all four. 
 | Unfinished task receives a retry | One |
 | Completion, then a new request | One |
 
-Try asking an agent to fix the failing case by ignoring every request after completion. The last test explains why that would be wrong. This little exercise models event order in one process. To check concurrent writes, you'd still need a test against the shared store your workers use.
+Try changing the exercise so a new request gets the same treatment as a retry. Predict which test will fail, then run it. This exercise models event order in one process. To check concurrent writes, you'd still need a test against the shared store your workers use.
 
 ## Start with the next change in your own project {#start}
 
@@ -180,19 +196,21 @@ If you're joining an existing project with incomplete documentation, pick one be
 For a first pass, I'd put one short working agreement in `AGENTS.md`, one accepted behavior in a feature document and one known failure in the relevant guide. Give the agent a request you can review before it writes code.
 
 ~~~text
-Read the accepted behavior and the relevant project guide.
-Trace the current behavior through the code and tests.
-Show one case the current tests could miss.
-Propose the smallest change and how you would verify it.
+Read the requirement and the relevant project guide.
+Show which promise is at risk and who is affected.
+Trace the code and tests. Challenge my assumptions.
+Propose the smallest change, how to test it and what
+would make you reject it. Flag missing product decisions.
 Wait for my review before editing.
 
-After approval, reproduce the failure and make the change.
-Run the project checks. Measure any performance claim.
-Show what passed, what got worse and what remains unverified.
-Update the feature notes and any reusable guidance.
+After approval, reproduce the bug with a failing test
+where feasible. Fix it and rerun the same test.
+Run the project checks. Measure performance claims.
+Review the diff for one credible failure the tests missed.
+Test it or explain the remaining risk. Report regressions.
+Explain how to verify the release and recover safely.
+Record the evidence and update the relevant guide.
 ~~~
-
-When a mistake recurs and the failure is unambiguous, I add a regression test or extend an existing automated check. A failed cache write leaving the wrong copy active is easy to assert. Deciding whether an extra cache read is worth a memory saving still needs someone to weigh the workload and the consequences.
 
 I judge the workflow over a series of comparable changes. Are reviewers still finding the same mistakes? How much work gets rewritten because someone missed an accepted requirement? Which defects reached users, how serious were they, and how long did we watch for them? How much time went into flaky checks and reruns?
 
