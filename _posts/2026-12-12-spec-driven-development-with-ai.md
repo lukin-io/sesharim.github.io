@@ -10,9 +10,9 @@ description: "How I use AGENTS.md, test-driven development and a second review t
 published: true
 ---
 
-**TL;DR** I use `AGENTS.md` to help an AI coding agent turn an accepted requirement into a test. Once the fix passes, I ask the agent to find a way it could still fail. Here's how that works in practice, with a memory optimization we rejected, a bug our tests missed and a [retry exercise](#exercise) you can run yourself.
+**TL;DR** I use spec-driven development with AI coding agents to turn requirements into tests and lessons from incidents into better code reviews. Once the tests pass, I ask the agent one more question. *How could this change still fail?* I'll show you why we rejected a memory optimization and how to [reproduce a bug our tests missed](#exercise).
 
-The first change reduced the amount of data a background job held in memory during cleanup. It also doubled the number of items we read from a shared cache and made that step **35% slower** in a local test. A different change brought peak process memory down **29%** across a longer benchmark, with the same cache operations as before.
+Our first attempt at reducing memory use worked. A background job held less data in memory during cleanup. It also read twice as many items from a shared cache, making that step **35% slower** in a local test. A different change brought peak process memory down **29%** across a longer benchmark, with the same cache operations as before.
 
 Both changes answered the request to “use less memory.” Only one was worth taking forward.
 
@@ -56,7 +56,7 @@ In the repository, `doc/requirements/` holds the accepted feature behavior. Thos
 
 I also point the agent to `doc/guides/README.md`. It's a short index of project-specific practices and mistakes we've made. For the cache work, I'd start with the worker guide on memory and the job guide on completion and recovery. A query change would take me to the SQL guide. The Rails guide covers conventions shared across features.
 
-I ask the agent to point out which rule affects the plan. I learn more from “the scan is batched, but validation still loads every group” than from a list of files it read.
+[OpenAI calls this kind of work *harness engineering*](https://openai.com/index/harness-engineering/). It means designing the environment an agent works in, including the guidance it can find and the checks it can run. I can tell whether that environment is helping when the agent reads the worker guide, follows the code and says, “The scan is batched, but validation still loads every group.”
 
 [GitHub's Spec Kit](https://github.blog/ai-and-ml/generative-ai/spec-driven-development-with-ai-get-started-with-a-new-open-source-toolkit/) gives teams checkpoints for the specification, plan, tasks and implementation. An [AWS team building a drug-discovery assistant](https://aws.amazon.com/blogs/industries/from-spec-to-production-a-three-week-drug-discovery-agent-using-kiro/) describes reviewing those feature decisions while keeping project conventions in separate guidance. That's the distinction I find useful every day. I can change the goal of a task without having to explain our engineering standards all over again.
 
