@@ -10,7 +10,7 @@ description: "How I use AGENTS.md to turn requirements into tests and lessons fr
 published: true
 ---
 
-**TL;DR** I use spec-driven development with AI coding agents to turn a promise to users into a test. When a bug slips through, I save the question we missed in a guide. On the next pull request, the agent can ask that question again, even if a different engineer wrote the code.
+**TL;DR** I use spec-driven development with AI to scale the judgment I’ve developed as a Principal Engineer and VP of Engineering. I turn requirements into tests. When we confirm why a bug slipped through, I turn that lesson into a question engineers and AI agents can ask while designing the next feature and again during code review.
 
 <nav id="contents" class="page-nav gap-4" aria-label="In this article">
   <strong>Jump to</strong>
@@ -28,7 +28,7 @@ Both changes answered the request to “use less memory.” Only one was worth t
 
 When I work with an AI coding agent, the most valuable thing I can give it is the reasoning behind decisions like that one. What else depends on this cache? What are we promising the person waiting for a response? What result would make us throw the code away?
 
-**I use `AGENTS.md` to scale the judgment I've developed as a principal engineer and VP of Engineering.** It puts the questions I keep asking in reviews into the repository, where another engineer or an agent can use them while a change is still cheap to reconsider.
+I want those questions to come up even on changes I never review. That's where `AGENTS.md` comes in.
 
 ## From an accepted requirement to a release {#delivery}
 
