@@ -2,15 +2,25 @@
 layout: post
 title: "Spec-Driven Development with AI: How I Build Reliable Systems"
 date: 2026-12-12
-last_modified_at: 2026-12-14
+last_modified_at: 2026-12-17
 author: Max Lukin
 tags: [ai, software-engineering, spec-driven-development, reliability, verification, engineering-leadership]
 categories: [engineering, reliability, AI]
-description: "How I use AGENTS.md, test-driven development and a second review to turn requirements into working software and missed bugs into better tests."
+description: "How I use AGENTS.md to turn requirements into tests and lessons from incidents into checks an AI coding agent can apply to the next pull request."
 published: true
 ---
 
-**TL;DR** I use spec-driven development with AI coding agents to turn requirements into tests and lessons from incidents into better code reviews. Once the tests pass, I ask the agent one more question. *How could this change still fail?* I'll show you why we rejected a memory optimization and how to [reproduce a bug our tests missed](#exercise).
+**TL;DR** I use spec-driven development with AI coding agents to turn a promise to users into a test. When a bug slips through, I save the question we missed in a guide. On the next pull request, the agent can ask that question again, even if a different engineer wrote the code.
+
+<nav id="contents" class="page-nav gap-4" aria-label="In this article">
+  <strong>Jump to</strong>
+  <a href="#delivery">From spec to release</a>
+  <a href="#memory">Memory trade-offs</a>
+  <a href="#retry">The missed retry</a>
+  <a href="#pr-review">PR review</a>
+  <a href="#exercise">Try the test</a>
+  <a href="#start">Get started</a>
+</nav>
 
 Our first attempt at reducing memory use worked. A background job held less data in memory during cleanup. It also read twice as many items from a shared cache, making that step **35% slower** in a local test. A different change brought peak process memory down **29%** across a longer benchmark, with the same cache operations as before.
 
@@ -19,10 +29,6 @@ Both changes answered the request to “use less memory.” Only one was worth t
 When I work with an AI coding agent, the most valuable thing I can give it is the reasoning behind decisions like that one. What else depends on this cache? What are we promising the person waiting for a response? What result would make us throw the code away?
 
 **I use `AGENTS.md` to scale the judgment I've developed as a principal engineer and VP of Engineering.** It puts the questions I keep asking in reviews into the repository, where another engineer or an agent can use them while a change is still cheap to reconsider.
-
-An accepted requirement tells us what people should be able to count on. We decide how to test that promise. When a bug slips through, we use what we learned to improve the next review. That's how I keep a specification useful after the first release.
-
-[From requirement to release](#delivery) · [The memory experiment](#memory) · [What a green suite missed](#retry) · [Try the exercise](#exercise) · [Start on your project](#start)
 
 ## From an accepted requirement to a release {#delivery}
 
@@ -54,7 +60,9 @@ Here is the division of work on a change like this.
 
 In the repository, `doc/requirements/` holds the accepted feature behavior. Those files are read-only during implementation. If the owner approves a change, the revised requirement becomes the input to the next implementation. If the code falls short, the agent has to flag the gap instead of making the requirement easier to satisfy.
 
-I also point the agent to `doc/guides/README.md`. It's a short index of project-specific practices and mistakes we've made. For the cache work, I'd start with the worker guide on memory and the job guide on completion and recovery. A query change would take me to the SQL guide. The Rails guide covers conventions shared across features.
+`AGENTS.md` directs the agent to a short index in `doc/guides/README.md`. The agent picks the relevant guides while planning a change and again when reviewing it. The Rails guide covers shared conventions. A query change brings in the SQL guide.
+
+For the cache work, the worker guide covers memory and the job guide covers completion and recovery. If the cached result depends on who's reading it, the privacy guide adds a question. *Can the cache still serve someone a private result after they lose access?*
 
 [OpenAI calls this kind of work *harness engineering*](https://openai.com/index/harness-engineering/). It means designing the environment an agent works in, including the guidance it can find and the checks it can run. I can tell whether that environment is helping when the agent reads the worker guide, follows the code and says, “The scan is batched, but validation still loads every group.”
 
@@ -116,6 +124,8 @@ Some teams begin with a PRD. In my setup the accepted requirement comes first, a
 
 Before shipping, I ask a practical question. **If we roll back halfway through a refresh, can the old code still read what the new code wrote?** Reverting a binary leaves the cache and queued jobs in place. I want to know which versions can run together, who will watch memory and request times over several refreshes, and how we'll recover if readers start seeing incomplete results.
 
+[Back to contents](#contents)
+
 ## From a missed bug to a better review {#retry}
 
 Sometimes the first sign of a problem is a report from someone using the product. Sometimes it comes from a reviewer just before release. In both cases I start with impact. Can people finish what they came to do? Could we lose data, expose something private or perform an action twice? How often does it happen, and can people recover?
@@ -169,6 +179,42 @@ The worker guide gets a different question from the memory case. *After the last
 
 [Google SRE's postmortem practice](https://sre.google/sre-book/postmortem-culture/) includes reviewing impact, contributing causes and the priority of follow-up actions. [AWS describes how incident lessons shape future readiness reviews](https://docs.aws.amazon.com/wellarchitected/latest/operational-readiness-reviews/iteration.html). I use that same idea at repository scale. I update the relevant guide, link the evidence and keep the index short enough to find it on an ordinary workday.
 
+### How yesterday’s incident improves tomorrow’s code review {#pr-review}
+
+The regression test protects the job we fixed. What protects the next job, written six months later by someone who never saw the incident?
+
+Imagine that engineer is building a file importer. A customer can deliberately import the same file twice. A worker can also retry a failed import. The jobs guide gives us a question to ask during planning. **How will we tell a second request from a second attempt at the first one?**
+
+The file name can't tell us. One answer is to give each import its own ID. A retry keeps that ID. A customer starting another import gets a new one.
+
+When a pull request (PR) is ready, my entire request to the agent fits on one line.
+
+~~~text
+Review <PR link> using @AGENTS.md
+~~~
+
+In my editor, `@AGENTS.md` points the agent to our working agreement. For a review, it tells the agent to read the requirement, compare the change with its target branch and use the relevant guides and incident history to pick a test. The review comes back to me in chat. I decide which findings to share and whether to merge.
+
+I tested this workflow on a synthetic PR that simplified how a job handles retries. The existing test checked that unfinished work could resume. I put a one-line reminder about late retries in the sample project's incident history. The agent tried the case from the jobs guide, completing the job first and then delivering an old retry.
+
+| Revision | Existing test | Extra jobs queued |
+| --- | --- | ---: |
+| Before the PR | Passed | 0 |
+| Proposed change | Passed | 1 |
+| After the fix | Passed | 0 |
+
+The first row is why I ask for a comparison. Without it, I could point to a bug, but I couldn't tell the author whether their change introduced it. Here's the review in brief.
+
+> **Fix before merge.** A late retry clears the completion record and queues the same job again. Preserve the record and skip the retry if the job has finished. Test that a genuine new request still works. The check stopped at the queue, so we don't know whether an external action would have happened twice.
+
+In a second synthetic PR, the rule was that only the current holder of a pass should be able to read its private note. The existing test created a fresh pass for each reader. It passed with the new cache in place.
+
+The agent followed the privacy guide and tried both readers on the **same pass object**, before and after a transfer. The cache remembered what each person had been allowed to see. The former holder could still read the note, and the new holder couldn't.
+
+In both reviews, the most useful thing in the guide was a question about **what happened earlier**. Finish the job before the retry. Open the pass before transferring it. That's the part of the incident I want another engineer to be able to reuse.
+
+[Back to contents](#contents)
+
 ## Try the missing test yourself {#exercise}
 
 [Download the retry exercise]({{ '/assets/downloads/spec-driven-development/retry_exercise.py' | relative_url }}). It's a single Python 3 file that uses the standard library and synthetic events. Save it as `retry_exercise.py` and run the two commands separately.
@@ -193,7 +239,7 @@ Try changing the exercise so a new request gets the same treatment as a retry. P
 
 If you're joining an existing project with incomplete documentation, pick one behavior you're about to change. Ask the agent to reconstruct it from code and tests. Have someone who understands the product decide which parts are intentional. Otherwise it's easy to turn a long-standing bug into a written requirement.
 
-For a first pass, I'd put one short working agreement in `AGENTS.md`, one accepted behavior in a feature document and one known failure in the relevant guide. Give the agent a request you can review before it writes code.
+For a first pass, I'd put one short working agreement in `AGENTS.md`, one accepted behavior in a feature document and one known failure in a guide. Tell the agent when to read that guide. For example, *when a change touches a background job, read the retry guide and check what happens if the same message arrives after success.* Give the agent a request you can review before it writes code.
 
 ~~~text
 Read the requirement and the relevant project guide.
@@ -217,5 +263,7 @@ I judge the workflow over a series of comparable changes. Are reviewers still fi
 I count a misunderstanding caught during planning as useful review. I also keep the engineering measurements separate. The **29%** was a reduction in peak memory for one workload. It tells me nothing about how much faster a team can deliver software with AI.
 
 The next time I review a job that reads data in batches, I want to see where it holds the last batch, what it keeps from the first one and what a failed run leaves behind. When those questions appear in the first plan, before I have to ask them again, that's the part of my experience I've managed to pass on.
+
+[Back to contents](#contents)
 
 *Related reading* · [Contract-first API development]({% post_url 2025-12-02-zero-gap-api-development-with-ai %}) · [Verification in AI-assisted work]({% post_url 2026-10-30-vibe-coding-needs-a-verification-layer %}) · [Production debugging case studies]({% post_url 2026-11-23-sql-caching-memory-concurrency-production-case-studies %})
