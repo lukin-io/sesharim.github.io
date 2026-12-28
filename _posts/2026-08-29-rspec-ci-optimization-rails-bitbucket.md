@@ -1,510 +1,420 @@
 ---
 layout: post
-title: "Cutting Rails RSpec CI from 12–14 Minutes to Under 4—Without Removing Tests"
+title: "How We Cut 301,226 SQL Calls from an RSpec Run"
 date: 2026-08-29
-updated: 2026-08-29
+updated: 2026-12-28
+last_modified_at: 2026-12-28
 author: Max Lukin
 tags: [rails, rspec, ci-cd, bitbucket-pipelines, testing, performance, parallel-tests, factory-bot, test-prof]
 categories: [engineering, rails, testing, devops]
-description: "A measurement-driven Rails RSpec case study: runtime-balanced workers, safe fixture reduction, PostgreSQL template databases, and CI guardrails cut a growing Bitbucket pipeline to under four minutes without weakening coverage."
+description: "We timed 9,371 RSpec examples, traced FactoryBot cascades and checked which changes actually shortened our Rails builds on Bitbucket Pipelines."
 ---
 
-> **Public-example note:** domain objects, endpoints, and factories in this
-> article use fictional MMORPG terminology. The timings, techniques, and
-> engineering conclusions come from a real optimization session.
-
-## TL;DR
-
-A growing Rails API suite had reached 12–14 minutes in day-to-day CI. This was
-not a single bug or one terrible spec; it was the accumulated cost of new
-features, factories, contracts, database setup, and increasingly uneven worker
-loads.
-
-We approached it as a controlled performance investigation:
-
-- froze the test selection before changing scheduling;
-- measured pipeline, command, worker, file, factory, and SQL time separately;
-- distributed files by measured runtime, not filename or file size;
-- used six Unit workers and eight Integration workers after end-to-end A/B tests;
-- folded 317 extended contracts into existing parallel capacity;
-- prepared the Rails test schema once and cloned worker databases in under one second;
-- ran RSwag's metadata-only work without a database and overlapped it with quality checks;
-- removed only fixtures and side effects proven unrelated to the behavior under test;
-- rejected changes when the expensive work was the contract itself.
-
-The controlled Bitbucket baseline fell from **7m09 to 3m51 (-46.2%)**. In the
-final accepted run, all **14,688 tests passed**, the documented pending count
-did not grow, and five new guard examples had been added.
-
-No test, assertion, production behavior, API contract, authorization rule, or
-business rule was removed.
-
-## Metrics at a Glance
-
-| Metric | Before | After | Result |
-| --- | ---: | ---: | ---: |
-| Historically observed CI | 12–14 min | 3m51 final run | About 68–73% shorter; directional because runner conditions differed |
-| Controlled Bitbucket baseline | 7m09 | 3m51 | **-3m18 / -46.2%** |
-| Complete automated selection | 14,683 | 14,688 | **+5 guard examples** |
-| Local fast + extended RSpec phase | 224.60s | 157.65s | **-29.8%** |
-| Extended-contract selection | 114.66s | 44.74s | **-61.0%** |
-| World-bootstrap contracts | 108.99–134.89s | 42.95s | **-60.6% to -68.2%** |
-| Integration worker A/B | 59.94s at 6 workers | 50.17s at 8 | **-16.3%** |
-| Worker database preparation | 6.10–9.57s | 0.91s | **-85.1% to -90.5%** |
-| Sequential quality/RSwag lane | 4m17 | 3m13 | **-64s / -24.9%** |
-| Runtime timing coverage | Partial fast-only data | 1,274 / 1,277 files | **99.8% measured** |
-| Unit worker tail spread | 49.0s | 15.5s | **-68.4%** |
-
-These numbers belong to one repository and one CI environment. The reusable
-result is the method, not a promise that every Rails suite will reach the same
-duration.
-
-## 1. Purpose and Constraints
-
-The purpose was simple: restore fast engineering feedback while the product and
-its test base continued to grow.
-
-Slow verification also changes engineering behavior. It encourages larger
-commits, delayed checks, and more risk per feedback cycle. As AI-assisted
-development makes patches faster to produce, trustworthy verification becomes
-the bottleneck: generating more changes helps only when they can be proved
-quickly.
-
-The constraints were more important than the target:
-
-1. no removed specs or assertions;
-2. no increased pending or skipped count;
-3. no production/API/business-logic changes;
-4. no broad callback or provider stubbing just to gain speed;
-5. no retries that could hide a failed first attempt;
-6. no test file could disappear between CI partitions.
-
-A faster suite with weaker contracts is not an optimization. It is deferred
-risk.
-
-## 2. Correct the Mental Model First
-
-Several ideas in the original version of this article sounded reasonable but
-did not survive measurement.
-
-### RSwag was not executing requests twice
-
-`rswag:specs:swaggerize` invokes RSpec in dry-run mode. It loads and discovers
-request metadata, then writes OpenAPI output; it does not perform every request
-again.
-
-The useful question was therefore not “How do we remove duplicate tests?” It
-was “Where can metadata loading run without extending the critical path?”
-
-### File size and `let!` counts were only clues
-
-A 1,000-line spec can be cheap. A 100-line spec can trigger thousands of SQL
-events, callbacks, hashes, and factory cascades.
-
-Likewise, `let!` can be wasteful, or it can be the exact precondition the test
-needs. We ranked by measured runtime and traced fixture usage before editing.
-
-### More workers were not automatically better
-
-Workers add Rails boot, database setup, memory pressure, and scheduler overhead.
-Six, seven, and eight Unit workers had almost identical end-to-end time, even
-though eight made raw RSpec execution faster. Six was retained as the stable
-point.
-
-### One wall-clock number was not enough
-
-One run gained roughly 53 seconds of provider-side startup delay while its
-executed commands remained healthy. We separated:
-
-| Layer | Question |
-| --- | --- |
-| Pipeline | What controls merge feedback time? |
-| Step | Which parallel lane is the critical path? |
-| Command | Is time spent installing, booting, preparing databases, scanning, or testing? |
-| Worker | Is one shard keeping the other workers idle? |
-| Spec file/example | Which behavioral area is expensive? |
-| Setup internals | Is the cost factories, SQL, callbacks, crypto, time, or external boundaries? |
-
-## 3. Freeze Coverage Before Changing Scheduling
-
-The final suite had:
-
-- **1,277 executable spec files**;
-- **14,371 fast examples**;
-- **317 extended examples**;
-- **14,688 complete examples**;
-- **four documented pending examples**, unchanged throughout the work.
-
-A repository checker parsed the CI configuration and failed if:
-
-- a spec file was unowned or selected more than once;
-- Unit and Integration filters stopped being complementary;
-- extended contracts became excluded or sequential again;
-- live-external contracts entered ordinary CI;
-- RSwag ran zero times or more than once;
-- worker counts or database preparation drifted;
-- timing-map coverage fell below 99%.
-
-The final check reported **1,277 files covered exactly once**.
-
-This guard was foundational. Without it, a faster pipeline could simply be a
-pipeline running less work.
-
-## 4. Use Runtime-Balanced Workers
-
-The final Bitbucket pipeline had three parallel lanes:
-
-~~~text
-Pipeline wall time = the slowest lane, not the sum
-
-├── Lint, Security & Swagger
-├── Unit, Model & Extended Contracts   (6 workers)
-└── Integration & Request Contracts    (8 workers)
-~~~
-
-The two database-backed lanes also used `parallel_tests`:
-
-~~~bash
-bundle exec parallel_rspec \
-  -n "$PARALLEL_TEST_PROCESSORS" \
-  --group-by runtime \
-  --runtime-log config/ci/rspec_runtime.log \
-  --allowed-missing 10 \
-  -o '--tag ~live_external --fail-fast --format progress' \
-  spec/models spec/policies spec/services
-~~~
-
-### Why keep a 1,274-line timing file?
-
-`config/ci/rspec_runtime.log` is generated scheduling data, not hand-maintained
-code. Each row maps a spec file to its measured runtime:
-
-~~~text
-spec/requests/api/v1/guilds/quests_spec.rb:7.733
-spec/requests/api/v1/arenas_spec.rb:6.655
-spec/services/arena/access/concurrency_spec.rb:3.941
-~~~
-
-The map reduced the slowest-worker spread from **49.0 seconds to 15.5 seconds**.
-Only three live-external or zero-example files remained estimated.
-
-We refreshed it from green fast and extended runs after material suite changes.
-Failed or partial runs were not allowed to overwrite trusted timing data.
-
-Could we store only the slow files? Yes. In this suite the full generated map
-was small, deterministic, and measurably useful. Replacing it with an external
-timing service or ephemeral cache would add more failure modes than it removed.
-
-### Fill idle capacity before buying more capacity
-
-The 317 extended contracts originally ran sequentially after Unit. Five prepared
-workers sat idle.
-
-Moving the same selection into the existing six-worker command reduced that
-group from **114.66s to 44.74s**. Coverage did not change; scheduling did.
-
-### A/B worker counts end to end
-
-| Partition | Measurement | Decision |
-| --- | --- | --- |
-| Unit | 6, 7, and 8 workers had effectively equal preparation + execution time | Keep 6 |
-| Integration | 59.94s at 6 workers vs 50.17s at 8, same 5,522 examples | Use 8 |
-
-Do not choose worker count from raw RSpec time alone. Include process boot,
-database preparation, memory pressure, and the slowest shard.
-
-## 5. Prepare the Database Once
-
-Parallel workers need isolated databases. Replaying the Rails schema for every
-worker took **6.10–9.57 seconds**.
-
-The improved flow was:
-
-1. run canonical `db:prepare` once for the unsuffixed test databases;
-2. let that Rails process close its connections;
-3. clone primary and queue databases for workers 2–N using PostgreSQL templates;
-4. start RSpec only after every clone succeeds.
-
-~~~bash
-export RAILS_ENV=test
-
-time bin/rails db:prepare
-time ruby bin/ci_clone_test_databases "$PARALLEL_TEST_PROCESSORS"
-time bundle exec parallel_rspec ...
-~~~
-
-Cold cloning for eight workers took **0.91 seconds**.
-
-Because the helper drops and recreates databases, it had narrow safety checks:
-
-- `RAILS_ENV` must equal `test`;
-- worker count must be between 1 and 16;
-- source names are fixed test-only names;
-- target names are derived worker suffixes;
-- optional namespaces allow only letters, digits, and underscores;
-- credentials remain in environment variables;
-- any command failure fails the step.
-
-This technique is PostgreSQL-specific. The rollback trigger was repeated
-template contention or stale-schema evidence.
-
-## 6. Schedule RSwag as Metadata Work
-
-RSwag discovered **5,522 request examples**. It did not need a live database,
-but Rails boot still attempted schema maintenance.
-
-We skipped that check only for dry-run metadata collection:
+**TL;DR** We cut **301,226 SQL calls** from a run of 9,371 RSpec examples.
+The same examples took **13.6% and 10.4% less time** in two local comparisons.
+We shared stable records across examples and kept each write under test
+isolated. In one request spec, two lazy fixtures ran **25 times each**.
+{: #tldr}
+
+| 548 files, 8 workers | Before | After |
+| --- | ---: | ---: |
+| Time, original first | 110.13 s | **95.16 s** |
+| Time, revision first | 102.00 s | **91.42 s** |
+| FactoryBot calls | 55,726 | 45,153 |
+| Uncached SQL events | 1,878,722 | 1,577,496 |
+| INSERT statements | 160,972 | 129,533 |
+| Controller actions | 8,188 | 8,188 |
+{: #metrics-at-a-glance}
+
+We timed the runs with profiling off and collected counts separately.
+FactoryBot totals include nested calls. SQL totals include transaction
+and schema statements. The timings include setup and tell us how long
+we waited for tests. API latency is a separate measurement.
+
+<nav id="contents" class="page-nav gap-4" aria-label="In this article">
+  <strong>Jump to</strong>
+  <a href="#7-diagnose-slow-specs-without-weakening-them">Fixtures</a>
+  <a href="#profile">Profiling</a>
+  <a href="#8-quality-and-stability-guardrails">Coverage</a>
+  <a href="#9-lessons-from-rejected-ideas">What we reverted</a>
+  <a href="#10-pipeline-evolution">Bitbucket</a>
+  <a href="#11-a-reusable-playbook">Checklist</a>
+</nav>
+
+In August we cut a Bitbucket build from **7:09 to 3:51**. By December,
+the two RSpec steps ran more than 28,000 examples between them.
+We considered dropping both steps after merges.
+But two branches can pass independently and break when combined. We kept
+the checks and looked for work we did over and over.
+{: id="1-purpose-and-constraints"}
+
+The measurements come from the real Rails suite. The examples use a
+fictional MMORPG to keep the application private.
+
+## The two lines that made a request spec cheaper
+{: id="7-diagnose-slow-specs-without-weakening-them"}
+
+A guild officer can leave a private note about a character. Our request
+specs covered creating the note, rejecting a duplicate and preventing one
+officer from writing on behalf of another.
+
+The original setup used lazy fixtures.
 
 ~~~ruby
-unless RSpec.configuration.dry_run?
-  begin
-    ActiveRecord::Migration.maintain_test_schema!
-  rescue ActiveRecord::PendingMigrationError => e
-    abort e.to_s.strip
+let(:officer)   { create(:player, :officer) }
+let(:character) { create(:character) }
+let(:headers)   { auth_headers_for(officer) }
+~~~
+
+RSpec evaluates each `let` on first use and remembers the result for the
+rest of that example. The next example starts over. Building the URL
+requires `character.id`. Building the headers requires the officer. The
+profiler counted 25 calls to each factory, plus the records they created
+along the way.
+
+We changed two lines.
+
+~~~ruby
+let_it_be(:officer, refind: true) { create(:player, :officer) }
+let_it_be(:character, refind: true) { create(:character) }
+let(:headers) { auth_headers_for(officer) }
+~~~
+
+[TestProf](https://github.com/test-prof/test-prof)'s `let_it_be` creates each
+record once for the group. With `refind: true`, each example that uses it
+gets a freshly loaded Active Record instance. Our per-example transaction
+rolls back database writes. **Refinding a record cannot undo a committed
+write.** It also cannot reset a Redis counter keyed by the officer's ID.
+
+The headers still belong to each example. So does the note. Here's how I'd
+write the duplicate case to check both the response and the stored row.
+
+~~~ruby
+context "when the officer already has a note" do
+  let!(:original) do
+    create(:character_note, author: officer, character: character, body: "Scout")
+  end
+
+  it "rejects a second note and keeps the first" do
+    post "/characters/#{character.id}/notes",
+      params: { note: "Replace" }, headers: headers, as: :json
+
+    expect(response.status).to eq(400)
+    notes = CharacterNote.where(author: officer, character: character)
+    expect(notes.pluck(:id, :body)).to eq([[original.id, "Scout"]])
   end
 end
 ~~~
 
-Every executable RSpec process still checked schema currency.
+Why keep `let!`? The existing note must be in the database **before** the
+POST. Switching to `let` here would leave the request free to create the
+first note. The reference to `original` in the last assertion comes too late.
 
-The proof used an intentionally unreachable PostgreSQL port:
+The ID check earns its place, too. A handler could return 400 after deleting
+the original and inserting a replacement. A count of one would still pass.
+I ran the example above with a deliberately broken handler that overwrote
+the note and returned 400. The status check passed. The `pluck` assertion
+caught the changed text.
 
-- 5,522 examples discovered;
-- zero failures;
-- two already-documented pending examples;
-- byte-identical generated OpenAPI output.
+In the real file, uncached SQL events fell from **7,083 to 2,215**.
+The file took 2.36 → 0.83 seconds in one comparison and 2.17 → 0.75
+in the other.
+{: #representative-measured-improvements}
 
-The local dry run took **3.53s**, but CI spent **50.08s**, including **35.99s**
-loading files and less than one second in dry-run execution. That difference
-was a useful lesson: optimize on the target runner, not from local intuition.
+## Find the factory that starts the work {#profile}
 
-### Overlap independent checks, but wait for both
+Start with a file that repeatedly costs time on a slow worker. A line count
+can't tell you whether a factory runs once or a thousand times. RSpec's
+`--profile` shows slow examples, but a group can spend much of its time in
+shared setup before the first example starts.
+{: #file-size-and-let-counts-were-only-clues}
 
-Sequential RuboCop, Brakeman, dependency audit, and RSwag made the quality lane
-the 4m17 critical path. The runner had two cores, and the two groups were
-independent, so we overlapped them while preserving both exit statuses:
+In a Rails project with `test-prof` in the test bundle, load the profiler
+and the recipe in your spec support code.
 
-~~~bash
-(bundle exec rubocop &&
- bundle exec brakeman -q -w2 &&
- bundle exec bundle audit check --update) &
-quality_pid=$!
-
-(bundle exec rails rswag:specs:swaggerize) &
-swagger_pid=$!
-
-quality_status=0
-swagger_status=0
-wait "$quality_pid" || quality_status=$?
-wait "$swagger_pid" || swagger_status=$?
-
-test "$quality_status" -eq 0
-test "$swagger_status" -eq 0
+~~~ruby
+require "test_prof"
+require "test_prof/recipes/rspec/let_it_be"
 ~~~
 
-The lane fell from **4m17 to 3m13**. No check was removed or made optional.
-
-## 7. Diagnose Slow Specs Without Weakening Them
-
-A slow file tells you where to look, not what to change.
-
-The most productive question was often:
-
-> What did this example create that it never used?
-
-We combined several views:
+Pick a file that runs offline against an isolated test database. Substitute
+its path below and keep the example order fixed while you investigate.
 
 ~~~bash
-# Slow examples
-bundle exec rspec spec/requests/api/v1/arenas_spec.rb --profile 10
+file=spec/requests/character_notes_spec.rb
+bundle exec rspec "$file" --seed 43277 --profile 10
 
-# Factory cascades
-FPROF=1 bundle exec rspec spec/requests/api/v1/arenas_spec.rb
+FPROF=1 bundle exec rspec "$file" --seed 43277
 
-# SQL volume by example
 EVENT_PROF=sql.active_record EVENT_PROF_EXAMPLES=1 \
-  bundle exec rspec spec/requests/api/v1/arenas_spec.rb
-
-# Custom FactoryBot notification summary
-FACTORY_PROF=1 bundle exec rspec spec/requests/api/v1/arenas_spec.rb
+  bundle exec rspec "$file" --seed 43277
 ~~~
 
-For each hotspot we recorded:
+FactoryProf shows which factories your examples call directly and how often
+other factories invoke them. EventProf helps locate the examples spending
+time in SQL. For the table above we also counted `sql.active_record` events
+across workers, excluding cache hits.
 
-1. hypothesis;
-2. exact focused command and random seed;
-3. examples, failures, and pending count;
-4. factory count and cumulative factory time;
-5. SQL event count;
-6. narrow proposed change;
-7. after measurement;
-8. accept, reject, or defer decision;
-9. rollback trigger.
+In a later profile, **42,319 of 91,528 factory calls were nested**. Imagine
+`create(:character)` also creates its owner and a portrait. If the spec
+already has an owner, passing `owner: officer` may save a whole tree of
+records. First check who is supposed to own the character. Making the
+viewer the owner could silently turn an authorization test into a much
+easier one.
+{: id="2-correct-the-mental-model-first"}
 
-### Remove only proven setup waste
+When ranking factories, start with the total time of each **top-level**
+call. The character's time already includes the portrait. Adding both
+durations would count part of the same work twice.
 
-Setup strategy followed the behavior being proved:
+### Decide which records can be shared {#remove-only-proven-setup-waste}
 
-| Behavior under test | Safe default |
+We reviewed 902 setup sites across the 548 files. We shared 472, kept 428
+local and found two already optimized. That changed 337 spec files and
+added one shared context.
+
+| What the example checks | Setup I'd use |
 | --- | --- |
-| Pure predicate or serialization | Plain object or `build_stubbed` |
-| Immutable shared baseline | Narrow reference context or `let_it_be` |
-| Mutation, callback, uniqueness, scope, lock, or transaction | Persisted per-example records |
+| A policy predicate that reads two attributes | A plain object or `build_stubbed`, provided the predicate never queries the database |
+| Which rows a policy scope returns | Persisted rows for both a permitted and a forbidden actor |
+| A stable account used by several requests | A group fixture with rollback and fresh headers per example |
+| A transition, a lock or an `after_commit` callback | A fresh record and the real transaction boundary |
+| A dropdown listing guild ranks | Just the ranks the test needs, including any excluded or out-of-order rows |
 
-Useful techniques included:
+A shared context can make a costly mistake look tidy. Our equivalent of
+`"with world data"` built ranks, regions, professions and chat channels.
+A test for the order of guild ranks only needs a few carefully chosen
+ranks. We gave those specs a narrow context and kept the import process
+out of their setup.
 
-- convert `let!` to `let` only when a real parameter, header, subject, or
-  assertion already triggers the dependency;
-- use `let_it_be(..., refind: true)` only for immutable, rollback-safe baselines;
-- remove a duplicate Character only after proving the factory already creates
-  the real Character used by the subject;
-- disable an unrelated initial Oracle synchronization while retaining real
-  commits, locks, callbacks, threads, state transitions, and reloads;
-- consolidate repeated Rails seed setup while keeping independent assertions;
-- load only the required World Catalog slice in app specs while separate
-  world-bootstrap contracts prove the complete seed behavior;
-- replace wall-clock sleeps with a scoped deterministic clock when time is only
-  an input;
-- move a pure combinatorial property to its owning unit layer while retaining a
-  persisted integration proof.
+We also left 75 setup sites alone because their examples used real commits.
+In one earlier 7.03-second group, factories accounted for only 0.92 seconds.
+The test needed another connection to see committed rows. Preserving that
+behavior mattered more than shaving time off the setup.
+{: #keep-behavior-bearing-cost}
 
-### Representative measured improvements
+## How we checked that the faster suite could still fail
+{: id="8-quality-and-stability-guardrails"}
 
-| Fictionalized area | Before | After | What stayed real |
-| --- | ---: | ---: | --- |
-| Arena requests, 104 examples | 928 factories / 19,692 SQL events | 586 / 16,549 | Requests, auth, persistence, ordering, serialization |
-| Party Chat, 96 examples | 362 factories / 16,712 SQL events | 172 / 12,772 | Rooms, members, messages, assertions |
-| Matchmaking search, 119 examples | 712 factories / 9.37s | 616 / 8.41s | Independent filters and currencies |
-| Arena effect processor, 12 examples | 110 factories / 4.93s | 99 / 3.93s | State transitions and recovery |
-| Arena concurrency, 8 examples | 1.728s factory time / 4.38s | 0.768s / 3.77s | Commits, locks, callbacks, threads, reloads |
-| World-bootstrap contracts, 277 examples | 108.99–134.89s | 42.95s | Real seed repair and all assertions |
-| Character Portrait property | 28.76s combined | 6.10s | Unit property plus 20 persisted integration records |
+For each comparison we matched example names, files, statuses and how many
+times each example ran. A total of 9,371 could hide a missing example if
+another ran twice. We also checked that every file belonged to exactly one
+CI step and that the tag filters still selected the intended examples.
+{: id="3-freeze-coverage-before-changing-scheduling"}
 
-### Keep behavior-bearing cost
+The more interesting check came from the job queue. In a separate run we
+matched 8,188 controller actions by HTTP method, action and status. We also
+matched 111 email deliveries, 3,109 scheduled jobs and 767 job executions.
+Then we found **3,832 fewer immediate job enqueues**.
 
-One 24-example transaction-callback hotspot took 7.03s, but factories accounted
-for only 0.919s. Real commits, rollbacks, locks, and thread ordering were the
-contract, so we left it unchanged.
+Had we stopped testing a required side effect? Tracing the jobs back to
+their callers accounted for 3,831 of them inside account and character
+factories. The last one came from an `after_commit` callback. It still ran,
+but it ran during group setup. We replayed the example and verified that
+the quota still allowed five actions and rejected the sixth.
 
-That is a successful profiling result. “Do not optimize this” is often the
-correct conclusion.
+One more trap showed up when we removed setup. An assertion about *every*
+item passes on an empty array. If a missing fixture leaves a guild roster
+empty, the first line below catches it. The second line alone would pass.
 
-## 8. Quality and Stability Guardrails
+~~~ruby
+expect(rows.map { |row| row.fetch("id") }).to eq([scout.id, healer.id])
+expect(rows).to all(include("visible" => true))
+~~~
 
-Every accepted performance change had to preserve:
+Here the roster has a defined order. For an unordered collection, I'd use
+`contain_exactly` on the IDs.
 
-| Guardrail | Evidence |
-| --- | --- |
-| Selection | 14,683 examples before → 14,688 after |
-| Failures | Zero in complete local and CI gates |
-| Pending | Four documented fast-suite pending examples, unchanged |
-| Order safety | Randomized runs and multiple focused seeds |
-| Schema safety | Checked in every executable RSpec process |
-| OpenAPI contract | Byte-identical output in the database-free proof |
-| Network isolation | Ordinary specs default-denied real outbound requests |
-| Failure visibility | Per-worker JUnit and JSON metadata retained |
-| Product surface | No application/API/business-logic changes |
+## How much time did that save? {#one-wall-clock-number-was-not-enough}
 
-The final local gate included RuboCop, fast and extended RSpec, Brakeman,
-dependency audit, RSwag generation, and a real seed replant. Each accepted
-stage was then checked in Bitbucket, ending with the 3m51 complete run.
+We used eight local processes, isolated PostgreSQL databases, the same
+file assignments and the same seed within each pair. We restored the worker
+databases before each run. Elapsed time included Rails startup and excluded
+the database copies.
 
-## 9. Lessons from Rejected Ideas
+The original ran first with seed `43277`. We reversed the order for
+`54321`. The change saved 14.97 and 10.58 seconds respectively. It also had
+a cost. In the second pair, the largest process's peak memory rose from
+803 to 827 MiB.
 
-The rejected hypotheses were as useful as the accepted ones:
+We then timed the complete Unit and Integration groups locally. Here
+we used seeds `22019` and `43277`. Unit included 13 pending examples on
+both versions.
 
-| Idea | Measurement | Lesson |
-| --- | --- | --- |
-| Raise the CI timeout | Added safety margin but removed no work | Headroom is useful; it is not an optimization |
-| Use 7–8 Unit workers | Raw RSpec improved; end-to-end time stayed flat | Include setup in worker A/B tests |
-| Lazily load support files | 29 files loaded in 11.5ms | Do not create hidden dependencies to save milliseconds |
-| Optimize transaction specs through factories | Factory work was only 0.919s of 7.03s | Preserve real transactional behavior |
-| Broadly stub callbacks/providers | Would change what request/concurrency specs proved | Faster is not better if the contract changes |
-| Split large files for scheduler cosmetics | Worker tail was already balanced | File splitting needs a measured indivisible tail |
-| Add another Integration CI step | Could help wall time but duplicates bootstrap cost | Spend more CI capacity only for an explicit target |
-| Build a custom CI image immediately | Warm install time was already short | Add ownership only when setup repeatedly dominates |
-| Optimize from local Brakeman timing | Local reached 205s; CI was roughly 25–34s | Use target-environment evidence |
-| Assume local RSwag timing applied to CI | 3.53s locally vs 50.08s in CI | Measure boot/load cost on the runner |
-| Eliminate fixture disk I/O first | Factories, SQL, seeds, and scheduling were larger costs | Treat generic best practices as hypotheses |
+| Group | Original ran first | Revised ran first |
+| --- | ---: | ---: |
+| Unit, 18,457 examples | 124.37 → 114.04 s | 118.95 → 113.59 s |
+| Integration, 9,743 examples | 114.30 → 101.98 s | 109.28 → 103.79 s |
 
-## 10. Pipeline Evolution
+In Bitbucket, the two builds took 10:32 and 7:27. Unit was the longest step
+in both. **Integration actually got 13 seconds slower**, from 7:13 to 7:26.
+One hosted run per revision was enough to check that the builds passed.
+I'd use the repeated local comparisons to estimate the effect of the code.
 
-The result was iterative, and restoring quality temporarily made the suite
-slower before it became faster:
+### The change we rolled back
+{: id="9-lessons-from-rejected-ideas"}
 
-| Checkpoint | Wall time | Main lesson |
-| --- | ---: | --- |
-| Historically observed growth | 12–14 min | Cost accumulated across many features |
-| Controlled baseline | 7m09 | Integration was the critical path |
-| Runtime-balanced checkpoint | 4m13 | Measured file timing worked |
-| Coverage-recovery checkpoint | 7m13 | Restored world-bootstrap contracts had real cost and had to remain |
-| Sequential extended contracts | 5m02 | Prepared workers were idle |
-| Cold-cache combined selection | 5m19 | Fast-only timing data caused a 2m44 worker tail |
-| Merged fast/extended timing map | 3m46 | Worker spread fell from 49.0s to 15.5s |
-| Provider-skewed sample | 4m41 | Startup delay must be separated from executed work |
-| Template DB + sequential quality lane | 4m18 | Database cloning worked; quality became critical |
-| Concurrent quality/RSwag acceptance | **3m51** | Same checks; all 14,688 tests passed |
+We tried sharing three lookup records in 62 files. Across 1,217 examples
+the SQL count dropped by 8,889. Factory calls **rose** from 8,460 to 8,646.
+Creating records up front can cost more when only a few examples use them.
 
-Final lane timings:
+The sum of file times went from 271.24 to 271.88 seconds in one comparison
+and from 257.27 to 255.74 in another. These totals measure work across
+parallel processes. We couldn't show a repeatable saving, so we reverted
+the change.
+
+## What changed in Bitbucket as the suite grew
+{: id="10-pipeline-evolution"}
+
+Some builds had taken 12 to 14 minutes under different runner conditions.
+Our measured August baseline was **7:09**. The final build took **3:51**,
+a 46.2% reduction. We added five checks, bringing the selection
+from 14,683 to 14,688 examples, including four pending.
+
+These were the three parallel steps at the end of that work.
+
+| August step | Elapsed |
+| --- | ---: |
+| Lint, security and Swagger | 3:13 |
+| Unit and extended contracts, six workers | **3:51** |
+| Integration and requests, eight workers | 3:26 |
+
+### Give idle workers the next piece of work
+{: id="4-use-runtime-balanced-workers"}
+
+Originally, 317 extended examples ran in sequence after Unit. Five workers
+sat idle. Putting the same examples into the existing parallel run cut the
+time for that selection from **114.66 to 44.74 seconds**.
+{: #fill-idle-capacity-before-buying-more-capacity}
+
+We used [parallel_tests](https://github.com/grosser/parallel_tests) to
+assign files by recorded runtime. The timing file had weights for 1,274
+of 1,277 paths. A line looked like this.
+{: #why-keep-a-1274-line-timing-file}
 
 ~~~text
-Lint, Security & Swagger  3m13
-Unit + Extended            3m51  (9,166 tests)
-Integration                3m26  (5,522 tests)
-Overall                    3m51  (14,688 tests)
+spec/requests/guilds/quests_spec.rb:7.733
 ~~~
 
-The important result is not only “7m09 to 3m51.” The final suite was also
-larger: five guard examples were added and recovered contracts remained active.
+With the worker databases ready, this is how we'd run the request group
+using our December filters. The three tags below are specific to our suite.
 
-## 11. A Reusable Playbook
+~~~bash
+bundle exec parallel_rspec -n 8 --group-by runtime \
+  --runtime-log config/ci/rspec_runtime.log \
+  -o '--tag ~full_only --tag ~seeding --tag ~live_external' \
+  spec/integration spec/requests
+~~~
 
-1. **Freeze selection.** Record files, examples, pending, tags, and partition ownership.
-2. **Collect comparable samples.** Keep commit, seed, workers, cache state, and runner size.
-3. **Measure in layers.** Separate startup, commands, shards, files, factories, and SQL.
-4. **Rank by runtime.** File size and `let!` counts are review signals only.
-5. **Write one narrow hypothesis.** Define before/after evidence and a rollback trigger.
-6. **Preserve behavior.** Remove only unused setup; retain real boundaries and integration proofs.
-7. **A/B topology end to end.** Include process boot and database setup.
-8. **Fill idle capacity.** Reschedule existing work before adding runners or steps.
-9. **Guard the accepted architecture.** Make coverage and scheduling invariants executable.
-10. **Stop when evidence weakens.** Maintenance cost and test quality matter more than a vanity target.
+Unit owned the extended contracts. We kept seed maintenance and live
+provider checks opt-in. A file could have a weight even if its examples
+were filtered out. We checked test selection separately.
 
-### Practical maintenance triggers
+The first timing map covered only the fast tests. When the extended
+examples joined Unit, the old weights understated the work. After a
+refresh from complete, successful runs, the spread in Unit worker times
+fell from 49.0 to 15.5 seconds. Dependency setup also got faster on that run.
 
-Refresh the runtime map after material suite growth, a new extended-contract
-group, timing coverage below 99%, or repeated worker spread above 30 seconds.
+In August, six, seven and eight Unit workers took about the same time
+once we included preparation. The same 5,522 Integration examples took
+59.94 seconds with six workers and 50.17 with eight. By December the
+workload had grown enough to justify eight in both groups.
+{: #ab-worker-counts-end-to-end}
 
-Reopen CI optimization after two consecutive runs above the agreed executed-work
-budget—not after one provider-skewed sample.
+### Pay for schema setup once per step
+{: id="5-prepare-the-database-once"}
 
-## Key Takeaways
+We prepared the primary and queue databases once, closed the Rails
+connections, then cloned both databases for each remaining worker using
+[PostgreSQL templates](https://www.postgresql.org/docs/current/app-createdb.html).
+In a local August test, replaying the schema took 6.10–9.57 seconds.
+Cloning from the prepared databases took 0.91 seconds for eight workers.
 
-- **Measure before editing.** A slow file is a location, not a diagnosis.
-- **Preserve exact selection.** Speed must not come from running fewer tests.
-- **Use measured runtime for scheduling.** The generated timing map earned its size.
-- **A/B worker counts end to end.** More processes can be slower.
-- **Prepare once, clone safely.** Repeated schema setup was removable work.
-- **Understand dry-run tooling.** RSwag loaded metadata; it did not repeat request behavior.
-- **Measure factories and SQL together.** Counts without context can mislead.
-- **Keep expensive contracts real.** Transactions, locks, callbacks, and seed repair may be the test.
-- **Record rejected ideas.** They prevent risky or unproductive work from returning.
+Our helper drops and recreates worker databases. It required a test
+environment, derived target names from fixed test database names and
+worker suffixes, and stopped on any failure. Each worker still checked
+its schema before executing examples.
 
-The headline is a 46.2% controlled CI reduction. The engineering achievement is
-that the suite became faster **without becoming smaller or less trustworthy**.
+### Check what Swagger actually runs
+{: id="6-schedule-rswag-as-metadata-work"}
 
-## Resources
+I thought `rswag:specs:swaggerize` repeated the request suite. In our
+setup [RSwag](https://github.com/rswag/rswag) ran RSpec in dry-run mode.
+It read the metadata without executing the requests.
+{: #rswag-was-not-executing-requests-twice}
 
-- [parallel_tests](https://github.com/grosser/parallel_tests)
-- [TestProf](https://test-prof.evilmartians.io/)
+We limited the schema-check exception to dry runs, pointed the test
+configuration at an unreachable database port and generated the document.
+RSwag discovered 5,522 examples and produced byte-for-byte identical output.
+
+That task took 3.53 seconds locally and 50.08 seconds in CI. Loading files
+alone took 35.99 seconds in CI. We ran generation alongside the quality
+checks and waited for **both** exit statuses. The step fell from 4:17
+to 3:13. Moving Swagger to developers' laptops would have saved no time
+on the 3:51 Unit step.
+{: #overlap-independent-checks-but-wait-for-both}
+
+## When all eight workers slow down {#more-workers-were-not-automatically-better}
+
+In December, one Integration step took **10:04** and another took **6:53**.
+Both completed successfully. Unit failed in the first build. The runs used
+different seeds, and the only code change between them was in a Unit spec.
+We used the 191-second difference to decide where to investigate next.
+
+| Where the extra time went | Seconds |
+| --- | ---: |
+| Outside the RSpec command, including setup | 56.65 |
+| Inside the command, outside the longest worker's suite time | 9.72 |
+| Increase in average suite time across eight workers | **123.69** |
+| Increase in the slowest worker's gap above the average | **0.94** |
+
+In the slower run, the longest suite took 15.86 seconds more than the
+average. In the faster run the gap was 14.92 seconds. Reassigning files
+could shrink that gap, but the change in the gap explained less than a
+second of the slowdown. Average worker time rose from 250 to 374 seconds.
+
+The slower run also spent 67 seconds installing gems, partly offset by
+other setup costs. We couldn't establish why all eight workers used more CPU.
+{: #practical-maintenance-triggers}
+
+We started keeping the worker ID, seed, example count, failures, file load
+time, Rails boot time and suite time together in one log entry. Rails boots
+while RSpec loads the files, so adding boot time to file load time would
+count it twice. Keeping the file assignment alongside the seed also lets
+us replay a particular worker's example order.
+
+The faster Integration run was part of a **7:33** build. Unit finished last.
+Compared with an earlier 7:45 build, we waited **12 seconds less** and
+used **four more build minutes** (62.13 vs. 58.07). The two database steps
+ran in parallel on 4× runners. Both consumed billed time. The last one
+to finish determined how long we waited.
+{: #key-takeaways}
+
+## What I'd try on your next slow build
+{: id="11-a-reusable-playbook"}
+
+1. **Find the step that finishes last.** If setup dominates, investigate
+   installation and database preparation. If one worker lags, inspect
+   its files. If every worker slows down, compare CPU and shared waits.
+2. **Pick one repeated factory chain.** Write down which records have to
+   exist before the request, which can be shared, and which must change.
+3. **Make one small change.** Run the same examples in both orders with
+   profiling off. Track elapsed time, CPU, peak memory and side effects.
+4. **Try to break the test.** Return an empty collection, use the wrong
+   owner or overwrite the original row. Check that the intended assertion
+   catches the defect.
+5. **Expand only after the result repeats.** Search for the same setup in
+   other files. Leave a short explanation wherever the expensive work
+   is part of the behavior being tested.
+
+When I review a slow spec now, I ask **which record has to be fresh for
+this example to mean anything?** For the private note, the officer could
+stay the same across examples. The original note had to exist before
+one particular POST. That distinction was worth two lines of Ruby.
+
+## Resources {#resources}
+
 - [RSpec documentation](https://rspec.info/documentation/)
-- [RSwag](https://github.com/rswag/rswag)
+- [TestProf](https://test-prof.evilmartians.io/)
 - [FactoryBot](https://github.com/thoughtbot/factory_bot)
-- [Bitbucket Pipelines documentation](https://support.atlassian.com/bitbucket-cloud/docs/get-started-with-bitbucket-pipelines/)
-- [PostgreSQL `createdb`](https://www.postgresql.org/docs/current/app-createdb.html)
-
----
-
-*This article describes a real Rails RSpec optimization session using sanitized
-MMORPG examples. The measurements belong to one suite and one CI environment;
-the investigation and validation method is the portable result.*
+- [Bitbucket Pipelines](https://support.atlassian.com/bitbucket-cloud/docs/get-started-with-bitbucket-pipelines/)
